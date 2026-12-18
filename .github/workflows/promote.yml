@@ -1,0 +1,86 @@
+name: Promote build to stable channel
+
+# Promotes a build record from channels/candidate.json into channels/stable.json.
+#
+# Rollback: candidate.json keeps all candidate records, so a previous stable build
+# can be restored by dispatching this workflow with that build's build_id (it must
+# still exist in channels/candidate.json) and notes such as "rollback: <reason>".
+# This replaces the stable record for the same (freerdp_package, abi_series).
+#
+# GitHub release prerelease flags are intentionally not touched; the channel
+# manifests are the source of truth for what deploys.
+#
+# The `stable` GitHub environment is expected to have required reviewers
+# configured in the repository settings (GitHub UI); this workflow only
+# references the environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "Candidate build_id to promote (or previous build_id still in candidate for rollback)"
+        required: true
+        type: string
+      notes:
+        description: "Optional promotion or rollback notes"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-stable-channel
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: stable
+    env:
+      ACTOR: ${{ github.actor }}
+      BUILD_ID: ${{ inputs.build_id }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Promote candidate build to stable
+        run: |
+          python3 scripts/channel_tool.py promote \
+            --candidate channels/candidate.json \
+            --stable channels/stable.json \
+            --build-id "$BUILD_ID" \
+            --actor "$ACTOR" \
+            --notes "$NOTES"
+
+      - name: Validate channel manifests
+        run: |
+          python3 scripts/channel_tool.py validate --manifest channels/candidate.json
+          python3 scripts/channel_tool.py validate --manifest channels/stable.json
+
+      - name: Commit and push stable manifest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add channels/stable.json
+          if git diff --cached --quiet; then
+            echo "No changes to channels/stable.json; nothing to commit."
+            exit 0
+          fi
+          git commit -m "chore(channel): promote ${BUILD_ID} to stable [skip ci]"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "Pushed stable channel update for ${BUILD_ID}."
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed; rebasing on origin/main..." >&2
+            git pull --rebase origin main
+          done
+          echo "Failed to push channels/stable.json after retries." >&2
+          exit 1

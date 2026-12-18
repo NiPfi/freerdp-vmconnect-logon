@@ -1,0 +1,25 @@
+# Build outputs and temporary build directories
+/out/
+/.build/
+/build-tmp/
+/build-*/
+*.o
+*.so
+
+# Smoke test artifacts
+/smoke/
+smoke-*.log
+smoke-*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,286 @@
+name: Build vmconnect-logon module
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'build/**'
+      - 'deploy/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - '.github/workflows/build.yml'
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: 'Publish a new candidate even if one already exists for this package and source commit'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test in Ubuntu 26.10
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build, test and package in Ubuntu 26.10 container
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -w /work \
+            ubuntu:26.10 \
+            bash build/ci-entrypoint.sh
+
+      - name: Show build metadata
+        run: |
+          set -euo pipefail
+          ls -la out
+          echo "--- manifest.env ---"
+          cat out/manifest.env
+          echo "--- ci-metadata.env ---"
+          cat out/ci-metadata.env
+          echo "--- tarball ---"
+          tar -tzf out/vmconnect-logon-module.tar.gz
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmconnect-logon-module-build
+          path: |
+            out/vmconnect-logon-module.tar.gz
+            out/manifest.env
+            out/ci-metadata.env
+          if-no-files-found: error
+
+  release:
+    name: Publish candidate
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name vmconnect-logon-module-build --dir out
+          find out -maxdepth 4 -type f -printf '%p\n'
+
+      - name: Compute version and release metadata
+        id: meta
+        env:
+          FORCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_release || false }}
+        run: |
+          set -euo pipefail
+
+          metadata_file=$(find out -maxdepth 4 -type f -name ci-metadata.env | head -n1)
+          tarball_src=$(find out -maxdepth 4 -type f -name vmconnect-logon-module.tar.gz | head -n1)
+          [ -n "${metadata_file}" ] || { echo "ci-metadata.env not found in artifact" >&2; exit 1; }
+          [ -n "${tarball_src}" ] || { echo "vmconnect-logon-module.tar.gz not found in artifact" >&2; exit 1; }
+
+          tarball_file="out/vmconnect-logon-module.tar.gz"
+          if [ "${tarball_src}" != "${tarball_file}" ]; then
+            cp "${tarball_src}" "${tarball_file}"
+          fi
+
+          set -a
+          # shellcheck disable=SC1090
+          . "${metadata_file}"
+          set +a
+
+          FREERDP_PACKAGE="${FREERDP_PACKAGE:-freerdp-proxy}"
+          FREERDP_PACKAGE_VERSION="${FREERDP_PACKAGE_VERSION:?missing FREERDP_PACKAGE_VERSION}"
+          FREERDP_VERSION="${FREERDP_VERSION:-${BUILT_VERSION}}"
+          [ -n "${FREERDP_VERSION}" ] || { echo "missing FreeRDP upstream version" >&2; exit 1; }
+          ABI_SERIES="${ABI_SERIES:?missing ABI_SERIES}"
+          ALLOW_SAME_MINOR="${ALLOW_SAME_MINOR:-1}"
+
+          BUILD_ID="build-$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          TARBALL_SHA256=$(sha256sum "${tarball_file}" | awk '{print $1}')
+          ARTIFACT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${BUILD_ID}/vmconnect-logon-module.tar.gz"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          {
+            echo "TARBALL_FILE=${tarball_file}"
+            echo "BUILD_ID=${BUILD_ID}"
+            echo "TAG=${BUILD_ID}"
+            echo "BUILT_AT=${BUILT_AT}"
+            echo "TARBALL_SHA256=${TARBALL_SHA256}"
+            echo "ARTIFACT_URL=${ARTIFACT_URL}"
+            echo "RUN_URL=${RUN_URL}"
+            echo "FREERDP_PACKAGE=${FREERDP_PACKAGE}"
+            echo "FREERDP_PACKAGE_VERSION=${FREERDP_PACKAGE_VERSION}"
+            echo "FREERDP_VERSION=${FREERDP_VERSION}"
+            echo "ABI_SERIES=${ABI_SERIES}"
+            echo "ALLOW_SAME_MINOR=${ALLOW_SAME_MINOR}"
+            echo "FORCE_RELEASE=${FORCE_RELEASE}"
+          } >> "${GITHUB_ENV}"
+
+          echo "BUILD_ID=${BUILD_ID}"
+          echo "FREERDP_PACKAGE_VERSION=${FREERDP_PACKAGE_VERSION}"
+          echo "FREERDP_VERSION=${FREERDP_VERSION}"
+          echo "ABI_SERIES=${ABI_SERIES}"
+
+      - name: Check for existing candidate
+        id: check
+        run: |
+          set -euo pipefail
+          if [ "${FORCE_RELEASE}" = "true" ]; then
+            echo "force_release=true: using a new build id regardless of existing candidates"
+            echo "should_publish=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          set +e
+          python3 scripts/channel_tool.py has-candidate \
+            --manifest channels/candidate.json \
+            --freerdp-package "${FREERDP_PACKAGE_VERSION}" \
+            --source-commit "${GITHUB_SHA}"
+          rc=$?
+          set -e
+
+          case "${rc}" in
+            0)
+              echo "Candidate already exists for freerdp-package=${FREERDP_PACKAGE_VERSION} source-commit=${GITHUB_SHA}; skipping publish"
+              echo "should_publish=false" >> "${GITHUB_OUTPUT}"
+              ;;
+            1)
+              echo "No candidate for freerdp-package=${FREERDP_PACKAGE_VERSION} source-commit=${GITHUB_SHA}; publishing"
+              echo "should_publish=true" >> "${GITHUB_OUTPUT}"
+              ;;
+            *)
+              echo "ERROR: channel_tool.py has-candidate exited with ${rc}" >&2
+              exit "${rc}"
+              ;;
+          esac
+
+      - name: Publish prerelease candidate
+        if: steps.check.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes_file="out/release-notes-${BUILD_ID}.md"
+          cat > "${notes_file}" <<EOF
+          Candidate build of the vmconnect-logon FreeRDP proxy module.
+
+          - Build ID: \`${BUILD_ID}\`
+          - Source commit: \`${GITHUB_SHA}\`
+          - FreeRDP upstream version: \`${FREERDP_VERSION}\`
+          - FreeRDP package (\`${FREERDP_PACKAGE}\`): \`${FREERDP_PACKAGE_VERSION}\`
+          - ABI series: \`${ABI_SERIES}\`
+          - allow_same_minor: \`${ALLOW_SAME_MINOR}\`
+          - Tarball SHA-256: \`${TARBALL_SHA256}\`
+          - Workflow run: ${RUN_URL}
+          EOF
+
+          gh release create "${BUILD_ID}" "${TARBALL_FILE}" \
+            --target "${GITHUB_SHA}" \
+            --title "Candidate ${BUILD_ID}" \
+            --notes-file "${notes_file}" \
+            --prerelease
+
+      - name: Record candidate in channel manifest
+        if: steps.check.outputs.should_publish == 'true'
+        run: |
+          set -euo pipefail
+
+          record_file="${RUNNER_TEMP}/vmconnect-candidate-record.json"
+          python3 - "${record_file}" <<'PY'
+          import json
+          import os
+          import sys
+
+          def as_bool(value: str) -> bool:
+              return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+          record = {
+              "build_id": os.environ["BUILD_ID"],
+              "tag": os.environ["TAG"],
+              "freerdp_version": os.environ["FREERDP_VERSION"],
+              "freerdp_package": os.environ["FREERDP_PACKAGE_VERSION"],
+              "abi_series": os.environ["ABI_SERIES"],
+              "allow_same_minor": as_bool(os.environ.get("ALLOW_SAME_MINOR", "0")),
+              "artifact_url": os.environ["ARTIFACT_URL"],
+              "sha256": os.environ["TARBALL_SHA256"],
+              "built_at": os.environ["BUILT_AT"],
+              "source_commit": os.environ["GITHUB_SHA"],
+              "run_url": os.environ["RUN_URL"],
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as fh:
+              json.dump(record, fh, indent=2, sort_keys=True)
+              fh.write("\n")
+          PY
+
+          echo "--- candidate record ---"
+          cat "${record_file}"
+
+          python3 scripts/channel_tool.py add-candidate \
+            --manifest channels/candidate.json \
+            --record "${record_file}"
+
+      - name: Commit channel manifest to main
+        if: steps.check.outputs.should_publish == 'true'
+        run: |
+          set -euo pipefail
+          record_file="${RUNNER_TEMP}/vmconnect-candidate-record.json"
+          [ -f "${record_file}" ] || { echo "candidate record file missing" >&2; exit 1; }
+
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git checkout -B main origin/main
+
+            # Re-apply the record on the latest manifest so concurrent channel
+            # updates are preserved (add-candidate replaces same build_id).
+            python3 scripts/channel_tool.py add-candidate \
+              --manifest channels/candidate.json \
+              --record "${record_file}"
+
+            git add channels/candidate.json
+            if git diff --cached --quiet; then
+              echo "channels/candidate.json already up to date"
+              exit 0
+            fi
+
+            git commit -m "chore(channels): record candidate ${BUILD_ID} [skip ci]"
+
+            if git pull --rebase origin main && git push origin main; then
+              echo "Committed and pushed channels/candidate.json"
+              exit 0
+            fi
+
+            git rebase --abort 2>/dev/null || true
+            echo "Push attempt ${attempt} failed; retrying on latest main" >&2
+            sleep $((attempt * 3))
+          done
+
+          echo "ERROR: could not push channels/candidate.json after retries" >&2
+          exit 1
