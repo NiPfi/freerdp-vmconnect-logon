@@ -8,7 +8,7 @@ The `vmconnect-logon` module runs inside the stock Ubuntu `/usr/bin/freerdp-prox
 
 ## Status
 
-The repository is newly created and public. The module was verified on Ubuntu 26.10 with GNOME 51, GRD 51, and FreeRDP 3.33.1: resizing VMConnect after the first input changed the Mutter virtual monitor to `2204x1113`. The CI and release workflows are defined in this repository and have not run in GitHub yet.
+The repository is public. The module was verified on Ubuntu 26.10 with GNOME 51, GRD 51, and FreeRDP 3.33.1: resizing VMConnect after the first input changed the Mutter virtual monitor to `2204x1113`. The first GitHub Actions run built and tested the module and published a candidate in `channels/candidate.json`; no build has been promoted to `stable` yet.
 
 The verified test covers one interactive login. Resize on the GDM greeter and long reconnect cycles are not yet covered.
 
