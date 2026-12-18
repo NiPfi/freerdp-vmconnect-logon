@@ -1,6 +1,23 @@
 {
   "schema": 1,
   "channel": "candidate",
-  "updated_at": "2026-12-18T00:00:00Z",
-  "builds": []
+  "updated_at": "2026-12-18T15:29:26Z",
+  "builds": [
+    {
+      "build_id": "build-20261218T152923Z-1-3942271",
+      "tag": "build-20261218T152923Z-1-3942271",
+      "freerdp_version": "3.33.1",
+      "freerdp_package": "3.33.1+dfsg-0ubuntu0.26.10.1",
+      "abi_series": "3.33",
+      "allow_same_minor": true,
+      "artifact_url": "https://github.com/NiPfi/freerdp-vmconnect-logon/releases/download/build-20261218T152923Z-1-3942271/vmconnect-logon-module.tar.gz",
+      "sha256": "8788f4651974bba209a0eb6ae61a9afc46598cc467d0d04b863cc6cd9ceb2656",
+      "built_at": "2026-12-18T15:29:23Z",
+      "source_commit": "394227182d1d7e1d28560293c88bba377b15e5d3",
+      "run_url": "https://github.com/NiPfi/freerdp-vmconnect-logon/actions/runs/50326845818",
+      "promoted_at": null,
+      "promoted_by": null,
+      "notes": ""
+    }
+  ]
 }
